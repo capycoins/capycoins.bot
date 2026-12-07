@@ -17,9 +17,9 @@ SIDES = {"heads": "heads", "head": "heads", "h": "heads",
 
 
 def parse_bet(text: str, balance: int) -> int | None:
-    """'2.5' -> 250 cents, 'all' -> whole balance. None if it isn't a valid amount."""
+    """'2.5' -> 250 cents, 'all' or '*' -> whole balance. None if it isn't a valid amount."""
     text = text.strip().lower()
-    if text in ("all", "max"):
+    if text in ("all", "max", "*"):
         return balance
     try:
         cents = Decimal(text) * 100
@@ -36,7 +36,7 @@ class Coinflip(commands.Cog):
 
     @commands.hybrid_command(name="cf", aliases=["coinflip"],
                              description="Bet capycoins on a coin flip")
-    @app_commands.describe(bet="Amount in capycoins (or 'all')", side="Heads or tails")
+    @app_commands.describe(bet="Amount in capycoins (or 'all' / *)", side="Heads or tails")
     @app_commands.choices(side=[app_commands.Choice(name="Heads", value="heads"),
                                 app_commands.Choice(name="Tails", value="tails")])
     @commands.cooldown(1, COOLDOWN_SECONDS, commands.BucketType.user)
