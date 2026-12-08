@@ -45,6 +45,10 @@ def _affected(status: str) -> bool:
     return status.split()[-1] != "0"
 
 
+class _InsufficientFunds(Exception):
+    pass
+
+
 class Database:
     def __init__(self, dsn: str | None = None):
         self.dsn = dsn or os.environ["DATABASE_URL"]
@@ -108,8 +112,8 @@ class Database:
                     "RETURNING item_key, quantity", user_id, only_key)
             else:
                 rows = await conn.fetch(
-                    "DELETE FROM bot_inventory WHERE discord_id = $1 "
-                    "RETURNING item_key, quantity", user_id)
+                    "DELETE FROM bot_inventory WHERE discord_id = $1 AND item_key = ANY($2::text[]) "
+                    "RETURNING item_key, quantity", user_id, list(values.keys()))
             count = sum(r["quantity"] for r in rows)
             total = sum(r["quantity"] * values[r["item_key"]]
                         for r in rows if r["item_key"] in values)
@@ -181,6 +185,11 @@ class Database:
                     "DO UPDATE SET balance_cents = bot_users.balance_cents + EXCLUDED.balance_cents",
                     user_id, reward)
             else:  # penalty can't push a balance below 0
+                if result == "wrong":
+                    # Clear last_user_id so a wrong guess by someone else doesn't lock out the previous counter.
+                    await conn.execute(
+                        "UPDATE bot_counting SET last_user_id = NULL "
+                        "WHERE guild_id = $1 AND channel_id = $2", guild_id, channel_id)
                 await conn.execute(
                     "INSERT INTO bot_users (discord_id, balance_cents) VALUES ($1, 0) "
                     "ON CONFLICT (discord_id) "
@@ -193,21 +202,24 @@ class Database:
         """Move money between players. The sender loses `amount`, the recipient gains `received`
         (the difference is the tax and simply disappears). Returns the sender's new balance,
         or None if the sender can't afford it."""
-        async with self.pool.acquire() as conn, conn.transaction():
-            # make sure both rows exist, then lock them in a fixed order (avoids deadlocks)
-            for uid in (sender_id, recipient_id):
+        try:
+            async with self.pool.acquire() as conn, conn.transaction():
+                # make sure both rows exist, then lock them in a fixed order (avoids deadlocks)
+                for uid in (sender_id, recipient_id):
+                    await conn.execute(
+                        "INSERT INTO bot_users (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
+                await conn.fetch(
+                    "SELECT discord_id FROM bot_users WHERE discord_id = ANY($1::bigint[]) "
+                    "ORDER BY discord_id FOR UPDATE", [sender_id, recipient_id])
+                new_balance = await conn.fetchval(
+                    "UPDATE bot_users SET balance_cents = balance_cents - $2::bigint "
+                    "WHERE discord_id = $1 AND balance_cents >= $2::bigint "
+                    "RETURNING balance_cents", sender_id, amount)
+                if new_balance is None:
+                    raise _InsufficientFunds
                 await conn.execute(
-                    "INSERT INTO bot_users (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
-            await conn.fetch(
-                "SELECT discord_id FROM bot_users WHERE discord_id = ANY($1::bigint[]) "
-                "ORDER BY discord_id FOR UPDATE", [sender_id, recipient_id])
-            new_balance = await conn.fetchval(
-                "UPDATE bot_users SET balance_cents = balance_cents - $2::bigint "
-                "WHERE discord_id = $1 AND balance_cents >= $2::bigint "
-                "RETURNING balance_cents", sender_id, amount)
-            if new_balance is None:
-                return None
-            await conn.execute(
-                "UPDATE bot_users SET balance_cents = balance_cents + $2::bigint "
-                "WHERE discord_id = $1", recipient_id, received)
-            return new_balance
+                    "UPDATE bot_users SET balance_cents = balance_cents + $2::bigint "
+                    "WHERE discord_id = $1", recipient_id, received)
+                return new_balance
+        except _InsufficientFunds:
+            return None

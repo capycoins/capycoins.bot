@@ -25,8 +25,8 @@ def parse_bet(text: str, balance: int) -> int | None:
         cents = Decimal(text) * 100
     except InvalidOperation:
         return None
-    if not cents.is_finite() or cents != cents.to_integral_value():
-        return None  # e.g. more than 2 decimal places
+    if not cents.is_finite() or cents <= 0 or cents != cents.to_integral_value():
+        return None  # e.g. negative, zero, or more than 2 decimal places
     return int(cents)
 
 

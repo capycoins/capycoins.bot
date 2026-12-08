@@ -39,6 +39,7 @@ class CapycoinsBot(commands.Bot):
         self.counting_channels: set[int] = set()  # filled in by the counting cog
 
     async def setup_hook(self) -> None:
+        self.tree.on_error = self.on_app_command_error
         await self.db.connect()
         for ext in ("cogs.welcome", "cogs.fishing", "cogs.coinflip", "cogs.counting", "cogs.pay"):
             await self.load_extension(ext)
@@ -71,6 +72,15 @@ class CapycoinsBot(commands.Bot):
             await ctx.reply(f"I couldn't understand that. Usage: `capy {ctx.command.name} {ctx.command.signature}`")
             return
         logging.exception("Command error", exc_info=error)
+
+    async def on_app_command_error(self, interaction: discord.Interaction,
+                                   error: discord.app_commands.AppCommandError) -> None:
+        logging.exception("App command error", exc_info=error)
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                "Something went wrong running that command. Please try again later.",
+                ephemeral=True,
+            )
 
 
 if __name__ == "__main__":
