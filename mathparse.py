@@ -118,7 +118,7 @@ class _Parser:
 
     def primary(self) -> Fraction:
         kind, val = self.take()
-        if kind == "num":
+        if kind == "num" and val is not None:
             return Fraction(val)
         if (kind, val) == ("op", "("):
             value = self.expr()

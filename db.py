@@ -63,55 +63,63 @@ class Database:
 
     async def connect(self) -> None:
         # statement_cache_size=0 keeps this working with Supabase's transaction pooler too
-        self.pool = await asyncpg.create_pool(
+        pool = await asyncpg.create_pool(
             self.dsn, min_size=1, max_size=5, statement_cache_size=0)
-        await self.pool.execute(SCHEMA)
+        self.pool = pool
+        await pool.execute(SCHEMA)
+
+    def _get_pool(self) -> asyncpg.Pool:
+        pool = self.pool
+        if pool is None:
+            raise RuntimeError("Database is not connected.")
+        return pool
 
     async def close(self) -> None:
-        if self.pool:
-            await self.pool.close()
+        pool = self.pool
+        if pool is not None:
+            await pool.close()
 
     # ---- join/leave channels ----
     async def add_join_channel(self, guild_id: int, channel_id: int) -> bool:
-        status = await self.pool.execute(
+        status = await self._get_pool().execute(
             "INSERT INTO bot_join_channels (guild_id, channel_id) VALUES ($1, $2) "
             "ON CONFLICT DO NOTHING", guild_id, channel_id)
         return _affected(status)
 
     async def remove_join_channel(self, guild_id: int, channel_id: int) -> bool:
-        status = await self.pool.execute(
+        status = await self._get_pool().execute(
             "DELETE FROM bot_join_channels WHERE guild_id = $1 AND channel_id = $2",
             guild_id, channel_id)
         return _affected(status)
 
     async def get_join_channels(self, guild_id: int) -> list[int]:
-        rows = await self.pool.fetch(
+        rows = await self._get_pool().fetch(
             "SELECT channel_id FROM bot_join_channels WHERE guild_id = $1", guild_id)
         return [r["channel_id"] for r in rows]
 
     # ---- economy / inventory ----
     async def add_item(self, user_id: int, item_key: str, qty: int = 1) -> None:
-        await self.pool.execute(
+        await self._get_pool().execute(
             "INSERT INTO bot_inventory (discord_id, item_key, quantity) VALUES ($1, $2, $3) "
             "ON CONFLICT (discord_id, item_key) "
             "DO UPDATE SET quantity = bot_inventory.quantity + EXCLUDED.quantity",
             user_id, item_key, qty)
 
     async def get_inventory(self, user_id: int) -> dict[str, int]:
-        rows = await self.pool.fetch(
+        rows = await self._get_pool().fetch(
             "SELECT item_key, quantity FROM bot_inventory "
             "WHERE discord_id = $1 AND quantity > 0", user_id)
         return {r["item_key"]: r["quantity"] for r in rows}
 
     async def get_balance(self, user_id: int) -> int:
-        bal = await self.pool.fetchval(
+        bal = await self._get_pool().fetchval(
             "SELECT balance_cents FROM bot_users WHERE discord_id = $1", user_id)
         return bal or 0
 
     async def sell(self, user_id: int, values: dict[str, int],
                    only_key: str | None = None) -> tuple[int, int]:
         """Sell one item type (only_key) or everything. Returns (items_sold, cents_earned)."""
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._get_pool().acquire() as conn, conn.transaction():
             # DELETE ... RETURNING is atomic, so two simultaneous sells can't double-pay.
             if only_key:
                 rows = await conn.fetch(
@@ -136,7 +144,7 @@ class Database:
     async def flip_bet(self, user_id: int, bet: int, won: bool) -> int | None:
         """Apply a coinflip result. Returns the new balance, or None if the user can't afford the bet."""
         delta = bet if won else -bet
-        return await self.pool.fetchval(
+        return await self._get_pool().fetchval(
             "UPDATE bot_users SET balance_cents = balance_cents + $2::bigint "
             "WHERE discord_id = $1 AND balance_cents >= $3::bigint "
             "RETURNING balance_cents", user_id, delta, bet)
@@ -144,7 +152,7 @@ class Database:
     # ---- counting ----
     async def set_counting_channel(self, guild_id: int, channel_id: int) -> tuple[int | None, int]:
         """Set the counting channel. Returns (previous_channel_id, current_number)."""
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._get_pool().acquire() as conn, conn.transaction():
             old = await conn.fetchval(
                 "SELECT channel_id FROM bot_counting WHERE guild_id = $1", guild_id)
             number = await conn.fetchval(
@@ -158,7 +166,7 @@ class Database:
             return old, number
 
     async def get_counting_channels(self) -> list[int]:
-        rows = await self.pool.fetch("SELECT channel_id FROM bot_counting")
+        rows = await self._get_pool().fetch("SELECT channel_id FROM bot_counting")
         return [r["channel_id"] for r in rows]
 
     async def count_attempt(self, guild_id: int, channel_id: int, user_id: int,
@@ -168,7 +176,7 @@ class Database:
         Returns "correct", "repeat" (same person counted twice in a row) or "wrong".
         The row is locked (FOR UPDATE) so two simultaneous messages are handled one at a time.
         """
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._get_pool().acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 "SELECT current_number, last_user_id FROM bot_counting "
                 "WHERE guild_id = $1 AND channel_id = $2 FOR UPDATE", guild_id, channel_id)
@@ -204,7 +212,7 @@ class Database:
         """Move money between players. The sender loses `amount`, the recipient gains `received`
         (the difference is the tax and simply disappears). Returns the sender's new balance,
         or None if the sender can't afford it."""
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._get_pool().acquire() as conn, conn.transaction():
             # make sure both rows exist, then lock them in a fixed order (avoids deadlocks)
             for uid in (sender_id, recipient_id):
                 await conn.execute(
@@ -227,7 +235,7 @@ class Database:
     async def claim_daily(self, user_id: int, today: int, base: int, step: int, lucky: int) -> dict:
         """Claim the daily reward. `today` is a day number; streak is kept as a simple counter
         (no per-day history is stored)."""
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._get_pool().acquire() as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO bot_daily (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
             row = await conn.fetchrow(
@@ -257,7 +265,7 @@ class Database:
 
     # ---- leaderboard ----
     async def top_balances(self, limit: int = 10) -> list[tuple[int, int]]:
-        rows = await self.pool.fetch(
+        rows = await self._get_pool().fetch(
             "SELECT discord_id, balance_cents FROM bot_users WHERE balance_cents > 0 "
             "ORDER BY balance_cents DESC, discord_id LIMIT $1", limit)
         return [(r["discord_id"], r["balance_cents"]) for r in rows]
@@ -267,23 +275,23 @@ class Database:
         balance = await self.get_balance(user_id)
         if balance <= 0:
             return None
-        return await self.pool.fetchval(
+        return await self._get_pool().fetchval(
             "SELECT COUNT(*) + 1 FROM bot_users WHERE balance_cents > $1::bigint", balance)
 
     # ---- quick drops ----
     async def add_balance(self, user_id: int, cents: int) -> None:
-        await self.pool.execute(
+        await self._get_pool().execute(
             "INSERT INTO bot_users (discord_id, balance_cents) VALUES ($1, $2::bigint) "
             "ON CONFLICT (discord_id) "
             "DO UPDATE SET balance_cents = bot_users.balance_cents + EXCLUDED.balance_cents",
             user_id, cents)
 
     async def set_quickdrop_channel(self, guild_id: int, channel_id: int) -> None:
-        await self.pool.execute(
+        await self._get_pool().execute(
             "INSERT INTO bot_quickdrop (guild_id, channel_id) VALUES ($1, $2) "
             "ON CONFLICT (guild_id) DO UPDATE SET channel_id = EXCLUDED.channel_id",
             guild_id, channel_id)
 
     async def get_quickdrop_channels(self) -> list[tuple[int, int]]:
-        rows = await self.pool.fetch("SELECT guild_id, channel_id FROM bot_quickdrop")
+        rows = await self._get_pool().fetch("SELECT guild_id, channel_id FROM bot_quickdrop")
         return [(r["guild_id"], r["channel_id"]) for r in rows]

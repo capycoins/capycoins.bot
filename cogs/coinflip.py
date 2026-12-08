@@ -3,7 +3,6 @@ from __future__ import annotations
 import random
 from decimal import Decimal, InvalidOperation
 
-import discord
 from discord import app_commands
 from discord.ext import commands
 

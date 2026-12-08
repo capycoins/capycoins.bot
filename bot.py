@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO)
 PREFIXES = ("capy ", "c ")  # "capy fish" / "c fish" (case-insensitive)
 
 
-def get_prefix(bot: commands.Bot, message: discord.Message):
+def get_prefix(_bot: commands.Bot, message: discord.Message):
     content = message.content.lower()
     for p in PREFIXES:
         if content.startswith(p):
@@ -58,7 +58,10 @@ class CapycoinsBot(commands.Bot):
         await super().close()
 
     async def on_ready(self) -> None:
-        logging.info("Logged in as %s (%s)", self.user, self.user.id)
+        user = self.user
+        if user is None:
+            raise RuntimeError("Bot became ready without a current user.")
+        logging.info("Logged in as %s (%s)", user, user.id)
 
     async def on_command_error(self, ctx: commands.Context, error: Exception) -> None:
         if isinstance(error, commands.CommandNotFound):
@@ -67,10 +70,18 @@ class CapycoinsBot(commands.Bot):
             await ctx.reply(f"⏳ Slow down! Try again in **{error.retry_after:.0f}s**.")
             return
         if isinstance(error, commands.MissingRequiredArgument):
-            await ctx.reply(f"Usage: `capy {ctx.command.name} {ctx.command.signature}`")
+            command = ctx.command
+            if command is None:
+                logging.error("Missing-argument error without a command context: %s", error)
+                return
+            await ctx.reply(f"Usage: `capy {command.name} {command.signature}`")
             return
         if isinstance(error, (commands.BadArgument, commands.NoPrivateMessage)):
-            await ctx.reply(f"I couldn't understand that. Usage: `capy {ctx.command.name} {ctx.command.signature}`")
+            command = ctx.command
+            if command is None:
+                logging.error("Command error without a command context: %s", error)
+                return
+            await ctx.reply(f"I couldn't understand that. Usage: `capy {command.name} {command.signature}`")
             return
         logging.exception("Command error", exc_info=error)
 

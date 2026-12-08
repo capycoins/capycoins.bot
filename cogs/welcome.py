@@ -19,7 +19,17 @@ class Welcome(commands.Cog):
     @setup.command(name="join", description="Announce members joining/leaving in a channel")
     @app_commands.describe(channel="Channel for join/leave messages")
     async def setup_join(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        perms = channel.permissions_for(interaction.guild.me)
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "This command can only be used in a server.", ephemeral=True)
+            return
+        bot_member = guild.me
+        if bot_member is None:
+            await interaction.response.send_message(
+                "I couldn't verify my permissions in this server.", ephemeral=True)
+            return
+        perms = channel.permissions_for(bot_member)
         if not (perms.view_channel and perms.send_messages):
             await interaction.response.send_message(
                 f"❌ I can't send messages in {channel.mention}. Please give me access first.",
@@ -46,7 +56,17 @@ class Welcome(commands.Cog):
     @setup.command(name="counting", description="Set the counting channel")
     @app_commands.describe(channel="Channel where people count")
     async def setup_counting(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        perms = channel.permissions_for(interaction.guild.me)
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "This command can only be used in a server.", ephemeral=True)
+            return
+        bot_member = guild.me
+        if bot_member is None:
+            await interaction.response.send_message(
+                "I couldn't verify my permissions in this server.", ephemeral=True)
+            return
+        perms = channel.permissions_for(bot_member)
         if not (perms.view_channel and perms.read_message_history and perms.add_reactions):
             await interaction.response.send_message(
                 f"❌ I need **View Channel**, **Read Message History** and **Add Reactions** "
@@ -62,7 +82,17 @@ class Welcome(commands.Cog):
     @setup.command(name="quickdrop", description="Set the channel for random Quick Drops")
     @app_commands.describe(channel="Channel where Quick Drops appear")
     async def setup_quickdrop(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        perms = channel.permissions_for(interaction.guild.me)
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                "This command can only be used in a server.", ephemeral=True)
+            return
+        bot_member = guild.me
+        if bot_member is None:
+            await interaction.response.send_message(
+                "I couldn't verify my permissions in this server.", ephemeral=True)
+            return
+        perms = channel.permissions_for(bot_member)
         if not (perms.view_channel and perms.send_messages and perms.add_reactions):
             await interaction.response.send_message(
                 f"❌ I need **View Channel**, **Send Messages** and **Add Reactions** "
@@ -76,7 +106,7 @@ class Welcome(commands.Cog):
     async def _announce(self, guild: discord.Guild, text: str) -> None:
         for channel_id in await self.bot.db.get_join_channels(guild.id):
             channel = guild.get_channel(channel_id)
-            if channel is None:
+            if not isinstance(channel, discord.TextChannel):
                 continue
             try:  # plain text, not an embed
                 await channel.send(text, allowed_mentions=discord.AllowedMentions(users=True))
