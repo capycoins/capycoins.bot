@@ -31,22 +31,29 @@ CREATE TABLE IF NOT EXISTS bot_counting (
     current_number BIGINT NOT NULL DEFAULT 0
 );
 ALTER TABLE bot_counting ADD COLUMN IF NOT EXISTS last_user_id BIGINT;
+CREATE TABLE IF NOT EXISTS bot_daily (
+    discord_id     BIGINT PRIMARY KEY,
+    last_claim_day BIGINT NOT NULL DEFAULT -1,
+    streak         INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS bot_quickdrop (
+    guild_id   BIGINT PRIMARY KEY,
+    channel_id BIGINT NOT NULL
+);
 -- Block the public Supabase REST API from these tables (the bot connects as
 -- the database owner, which bypasses RLS).
 ALTER TABLE bot_join_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bot_users         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bot_inventory     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bot_counting      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bot_daily         ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bot_quickdrop     ENABLE ROW LEVEL SECURITY;
 """
 
 
 def _affected(status: str) -> bool:
     """asyncpg returns e.g. 'INSERT 0 1' / 'DELETE 0'; True if any row changed."""
     return status.split()[-1] != "0"
-
-
-class _InsufficientFunds(Exception):
-    pass
 
 
 class Database:
@@ -112,8 +119,8 @@ class Database:
                     "RETURNING item_key, quantity", user_id, only_key)
             else:
                 rows = await conn.fetch(
-                    "DELETE FROM bot_inventory WHERE discord_id = $1 AND item_key = ANY($2::text[]) "
-                    "RETURNING item_key, quantity", user_id, list(values.keys()))
+                    "DELETE FROM bot_inventory WHERE discord_id = $1 "
+                    "RETURNING item_key, quantity", user_id)
             count = sum(r["quantity"] for r in rows)
             total = sum(r["quantity"] * values[r["item_key"]]
                         for r in rows if r["item_key"] in values)
@@ -185,11 +192,6 @@ class Database:
                     "DO UPDATE SET balance_cents = bot_users.balance_cents + EXCLUDED.balance_cents",
                     user_id, reward)
             else:  # penalty can't push a balance below 0
-                if result == "wrong":
-                    # Clear last_user_id so a wrong guess by someone else doesn't lock out the previous counter.
-                    await conn.execute(
-                        "UPDATE bot_counting SET last_user_id = NULL "
-                        "WHERE guild_id = $1 AND channel_id = $2", guild_id, channel_id)
                 await conn.execute(
                     "INSERT INTO bot_users (discord_id, balance_cents) VALUES ($1, 0) "
                     "ON CONFLICT (discord_id) "
@@ -202,24 +204,86 @@ class Database:
         """Move money between players. The sender loses `amount`, the recipient gains `received`
         (the difference is the tax and simply disappears). Returns the sender's new balance,
         or None if the sender can't afford it."""
-        try:
-            async with self.pool.acquire() as conn, conn.transaction():
-                # make sure both rows exist, then lock them in a fixed order (avoids deadlocks)
-                for uid in (sender_id, recipient_id):
-                    await conn.execute(
-                        "INSERT INTO bot_users (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
-                await conn.fetch(
-                    "SELECT discord_id FROM bot_users WHERE discord_id = ANY($1::bigint[]) "
-                    "ORDER BY discord_id FOR UPDATE", [sender_id, recipient_id])
-                new_balance = await conn.fetchval(
-                    "UPDATE bot_users SET balance_cents = balance_cents - $2::bigint "
-                    "WHERE discord_id = $1 AND balance_cents >= $2::bigint "
-                    "RETURNING balance_cents", sender_id, amount)
-                if new_balance is None:
-                    raise _InsufficientFunds
+        async with self.pool.acquire() as conn, conn.transaction():
+            # make sure both rows exist, then lock them in a fixed order (avoids deadlocks)
+            for uid in (sender_id, recipient_id):
                 await conn.execute(
-                    "UPDATE bot_users SET balance_cents = balance_cents + $2::bigint "
-                    "WHERE discord_id = $1", recipient_id, received)
-                return new_balance
-        except _InsufficientFunds:
+                    "INSERT INTO bot_users (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
+            await conn.fetch(
+                "SELECT discord_id FROM bot_users WHERE discord_id = ANY($1::bigint[]) "
+                "ORDER BY discord_id FOR UPDATE", [sender_id, recipient_id])
+            new_balance = await conn.fetchval(
+                "UPDATE bot_users SET balance_cents = balance_cents - $2::bigint "
+                "WHERE discord_id = $1 AND balance_cents >= $2::bigint "
+                "RETURNING balance_cents", sender_id, amount)
+            if new_balance is None:
+                return None
+            await conn.execute(
+                "UPDATE bot_users SET balance_cents = balance_cents + $2::bigint "
+                "WHERE discord_id = $1", recipient_id, received)
+            return new_balance
+
+    # ---- daily ----
+    async def claim_daily(self, user_id: int, today: int, base: int, step: int, lucky: int) -> dict:
+        """Claim the daily reward. `today` is a day number; streak is kept as a simple counter
+        (no per-day history is stored)."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO bot_daily (discord_id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+            row = await conn.fetchrow(
+                "SELECT last_claim_day, streak FROM bot_daily WHERE discord_id = $1 FOR UPDATE",
+                user_id)
+            last, streak = row["last_claim_day"], row["streak"]
+            if last >= today:
+                return {"claimed": False, "streak": streak}
+
+            if last == today - 1:
+                new_streak, lost = streak + 1, 0
+            else:  # first claim ever, or a missed day
+                new_streak, lost = 1, streak
+            streak_bonus = (new_streak - 1) * step
+            reward = base + streak_bonus + lucky
+
+            await conn.execute(
+                "UPDATE bot_daily SET last_claim_day = $2::bigint, streak = $3::int WHERE discord_id = $1",
+                user_id, today, new_streak)
+            await conn.execute(
+                "INSERT INTO bot_users (discord_id, balance_cents) VALUES ($1, $2::bigint) "
+                "ON CONFLICT (discord_id) "
+                "DO UPDATE SET balance_cents = bot_users.balance_cents + EXCLUDED.balance_cents",
+                user_id, reward)
+            return {"claimed": True, "streak": new_streak, "lost_streak": lost,
+                    "reward": reward, "streak_bonus": streak_bonus, "lucky": lucky}
+
+    # ---- leaderboard ----
+    async def top_balances(self, limit: int = 10) -> list[tuple[int, int]]:
+        rows = await self.pool.fetch(
+            "SELECT discord_id, balance_cents FROM bot_users WHERE balance_cents > 0 "
+            "ORDER BY balance_cents DESC, discord_id LIMIT $1", limit)
+        return [(r["discord_id"], r["balance_cents"]) for r in rows]
+
+    async def get_rank(self, user_id: int) -> int | None:
+        """1 = richest. None if the player has no capycoins."""
+        balance = await self.get_balance(user_id)
+        if balance <= 0:
             return None
+        return await self.pool.fetchval(
+            "SELECT COUNT(*) + 1 FROM bot_users WHERE balance_cents > $1::bigint", balance)
+
+    # ---- quick drops ----
+    async def add_balance(self, user_id: int, cents: int) -> None:
+        await self.pool.execute(
+            "INSERT INTO bot_users (discord_id, balance_cents) VALUES ($1, $2::bigint) "
+            "ON CONFLICT (discord_id) "
+            "DO UPDATE SET balance_cents = bot_users.balance_cents + EXCLUDED.balance_cents",
+            user_id, cents)
+
+    async def set_quickdrop_channel(self, guild_id: int, channel_id: int) -> None:
+        await self.pool.execute(
+            "INSERT INTO bot_quickdrop (guild_id, channel_id) VALUES ($1, $2) "
+            "ON CONFLICT (guild_id) DO UPDATE SET channel_id = EXCLUDED.channel_id",
+            guild_id, channel_id)
+
+    async def get_quickdrop_channels(self) -> list[tuple[int, int]]:
+        rows = await self.pool.fetch("SELECT guild_id, channel_id FROM bot_quickdrop")
+        return [(r["guild_id"], r["channel_id"]) for r in rows]

@@ -6,14 +6,14 @@ from discord.ext import commands
 
 import loot
 
-FISH_COOLDOWN = 3  # seconds per user
+FISH_COOLDOWN = 10  # seconds per user
 
 
 class Fishing(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="fish", description="Cast your line and see what you catch")
+    @commands.hybrid_command(name="fish", aliases=["f"], description="Cast your line and see what you catch")
     @commands.cooldown(1, FISH_COOLDOWN, commands.BucketType.user)
     async def fish(self, ctx: commands.Context):
         item = loot.roll()

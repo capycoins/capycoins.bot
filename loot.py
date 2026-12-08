@@ -1,4 +1,4 @@
-"""Loot table for /fish. Values are stored in cents (100 cents = 1 capycoin)."""
+"""Loot tables for fishing and foraging. Values are stored in cents (100 cents = 1 capycoin)."""
 from __future__ import annotations
 
 import random
@@ -19,9 +19,9 @@ def _t(tier: str, rows: list[tuple[str, str, int, float]]) -> list[Item]:
     return [Item(n.lower().replace(" ", "_"), n, e, v, w, tier) for n, e, v, w in rows]
 
 
-ITEMS: list[Item] = (
+FISH_ITEMS: list[Item] = (
     _t("Lowest value", [
-        ("Leaf", "🍃", 10, 4.9),
+        ("Leaf", "🍃", 5, 4.9),
         ("Bronze coin", "🥉", 10, 4.9),
         ("Silver coin", "🥈", 15, 4.9),
         ("Gold coin", "🥇", 20, 4.9),
@@ -46,12 +46,42 @@ ITEMS: list[Item] = (
     ])
 )
 
+# Same tiers and chances as fishing.
+FORAGE_ITEMS: list[Item] = (
+    _t("Lowest value", [
+        ("Grass", "🌾", 5, 4.9),
+        ("Vine", "🌿", 10, 4.9),
+        ("Dandelion", "🌼", 15, 4.9),
+        ("Clover", "☘️", 20, 4.9),
+    ])
+    + _t("Low value", [
+        ("Berry", "🫐", 50, 8.1),
+        ("Acorn", "🌰", 75, 8.1),
+        ("Apple", "🍎", 100, 8.1),
+        ("Beetle", "🪲", 150, 8.1),
+        ("Feather", "🪶", 200, 8.1),
+        ("Mushroom", "🍄", 300, 8.1),
+    ])
+    + _t("Medium value", [
+        ("Bird egg", "🥚", 350, 9.8),
+        ("Honeycomb", "🍯", 400, 9.8),
+        ("Four-leaf clover", "🍀", 425, 9.8),
+    ])
+    + _t("High value", [
+        ("Watermelon", "🍉", 500, 0.9),
+        ("Blue butterfly", "🦋", 500, 0.9),
+        ("Ancient Relic", "🏺", 1000, 0.6),
+    ])
+)
+
+ITEMS: list[Item] = FISH_ITEMS + FORAGE_ITEMS   # everything that can be in a lootbag
 BY_KEY: dict[str, Item] = {i.key: i for i in ITEMS}
 VALUES: dict[str, int] = {i.key: i.value for i in ITEMS}
 
 
-def roll() -> Item:
-    return random.choices(ITEMS, weights=[i.weight for i in ITEMS], k=1)[0]
+def roll(table: list[Item] | None = None) -> Item:
+    table = table or FISH_ITEMS
+    return random.choices(table, weights=[i.weight for i in table], k=1)[0]
 
 
 def find_item(query: str) -> Item | None:

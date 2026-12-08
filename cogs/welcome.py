@@ -59,6 +59,20 @@ class Welcome(commands.Cog):
         await interaction.response.send_message(
             f"✅ {channel.mention} is now the counting channel. The next number is **{number + 1}**.")
 
+    @setup.command(name="quickdrop", description="Set the channel for random Quick Drops")
+    @app_commands.describe(channel="Channel where Quick Drops appear")
+    async def setup_quickdrop(self, interaction: discord.Interaction, channel: discord.TextChannel):
+        perms = channel.permissions_for(interaction.guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.add_reactions):
+            await interaction.response.send_message(
+                f"❌ I need **View Channel**, **Send Messages** and **Add Reactions** "
+                f"in {channel.mention} first.", ephemeral=True)
+            return
+        await self.bot.db.set_quickdrop_channel(interaction.guild_id, channel.id)
+        await interaction.response.send_message(
+            f"✅ Quick Drops will now appear in {channel.mention} every so often "
+            f"while enough people are online.")
+
     async def _announce(self, guild: discord.Guild, text: str) -> None:
         for channel_id in await self.bot.db.get_join_channels(guild.id):
             channel = guild.get_channel(channel_id)
